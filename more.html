@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive"><meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,"><title>Page</title>
+<style>
+:root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif; }
+body { min-height: 90vh; margin: 0; display: grid; place-content: center; gap: 16px; }
+form { display: grid; gap: 12px; }
+form[hidden] { display: none; }
+input, button { font: inherit; width: 100%; padding: 10px 12px; border: 1px solid #7b8594; border-radius: 8px; box-sizing: border-box; }
+button { background: #1d5fc4; border-color: #1d5fc4; color: #fff; cursor: pointer; }
+form, p { width: min(340px, 88vw); }
+p { margin: 0; min-height: 4.5em; }
+</style></head><body>
+<form hidden><label>Password · <bdi lang="fa">رمز عبور</bdi><input type="password" autocomplete="current-password" required></label>
+<button>Open · <bdi lang="fa">باز کردن</bdi></button></form>
+<p role="status"></p>
+<script>
+// Everybody can read this file. website.py locks the page and the documents, and here the password opens them.
+(() => {  // in a function, because the unlocked page has scripts of its own
+  const PASSWORD = "password", ROUNDS = 10000;  // its name in the browser; ROUNDS as in cipher.py
+  const name = location.pathname.split("/").pop().replace(/\.html$/, "");
+  const LOCKED = name && name !== "index" ? `${name}.bin` : "page.bin";  // a second page has a copy of this door under its own name, and its locked file has that name too
+  const form = document.querySelector("form"), box = form.querySelector("input"), status = document.querySelector("p");
+  let secret, files;  // files: where each document of the page is
+
+  async function load(file) {
+    const answer = await fetch(file, { cache: "no-cache" });  // asks each time if there is a newer one
+    if (!answer.ok) throw new Error(answer.status === 404 ? "gone" : "not loaded");
+    return new Uint8Array(await answer.arrayBuffer());
+  }
+
+  async function unlock(locked) {  // what "openssl enc -aes-256-cbc -pbkdf2" has made: "Salted__", 8 bytes of salt, the content
+    const made = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: locked.subarray(8, 16), iterations: ROUNDS }, secret, 48 * 8));
+    const key = await crypto.subtle.importKey("raw", made.subarray(0, 32), "AES-CBC", false, ["decrypt"]);
+    return crypto.subtle.decrypt({ name: "AES-CBC", iv: made.subarray(32) }, key, locked.subarray(16));
+  }
+
+  async function open(password) {
+    form.hidden = true;
+    status.textContent = "Opening … · در حال باز شدن …";
+    let locked, page;
+    try { locked = await load(LOCKED); } catch {
+      status.textContent = "The page could not be loaded. Check the internet and refresh. · صفحه بارگذاری نشد. اینترنت را بررسی کنید و صفحه را دوباره باز کنید.";
+      return;
+    }
+    try {
+      secret = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+      page = await new Response(new Blob([await unlock(locked)]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
+    } catch {  // a wrong password gives no packed file
+      localStorage.removeItem(PASSWORD);
+      return ask("This password is not right. · این رمز درست نیست.");
+    }
+    try { localStorage.setItem(PASSWORD, password); } catch {}  // then the browser asks again next time
+    files = page.files;
+    document.open();
+    document.write(page.html.replace("<html ", '<html class="online" '));  // see page.css; from the start, because the scripts of the page ask for it too
+    document.close();
+    document.addEventListener("click", clicked);
+  }
+
+  function ask(text) {
+    status.textContent = text;
+    form.hidden = false;
+    box.focus();
+  }
+
+  function clicked(event) {
+    const link = event.target.closest?.("a[href]"), button = event.target.closest?.("[data-files]");
+    if (link && link.getAttribute("href") in files) {
+      event.preventDefault();
+      show(link.getAttribute("href"));
+    }
+    if (button) save(JSON.parse(button.dataset.files), button);
+  }
+
+  const pdf = async name => URL.createObjectURL(new Blob([await unlock(await load(files[name]))], { type: "application/pdf" }));
+
+  function failed(error) {
+    alert(error.message === "gone" ? "There is a newer page. Please refresh. · صفحهٔ جدیدتری هست. لطفاً صفحه را دوباره باز کنید."
+      : "The file could not be loaded. Check the internet and try again. · فایل بارگذاری نشد. اینترنت را بررسی کنید و دوباره تلاش کنید.");
+  }
+
+  async function show(name) {
+    const tab = window.open("", "_blank");  // before the file is there, because later the browser would block it
+    try { tab.location.replace(await pdf(name)); } catch (error) { tab?.close(); failed(error); }
+  }
+
+  async function save(wanted, button) {  // wanted: each document and its name in the folder Downloads
+    button.disabled = true;
+    try {
+      const addresses = await Promise.all(wanted.map(([name]) => pdf(name)));
+      for (const [number, address] of addresses.entries()) {
+        Object.assign(document.createElement("a"), { href: address, download: wanted[number][1] }).click();
+        setTimeout(() => URL.revokeObjectURL(address), 60000);
+        await new Promise(done => setTimeout(done, 300));  // Chrome can lose one when they come at the same moment
+      }
+    } catch (error) { failed(error); }
+    button.disabled = false;
+  }
+
+  form.addEventListener("submit", event => { event.preventDefault(); open(box.value.trim()); });
+  if (localStorage.getItem("page-password")) localStorage.clear();  // the invented jobs of the test of 29 December 2026, which stood here
+  const known = localStorage.getItem(PASSWORD);
+  if (known) open(known); else ask("");
+})();
+</script></body></html>
